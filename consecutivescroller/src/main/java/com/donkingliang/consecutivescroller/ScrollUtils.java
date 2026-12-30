@@ -147,6 +147,11 @@ public class ScrollUtils {
     private static final Rect mBounds = new Rect();
 
     /**
+     * 复用的位置数组，避免触摸分发过程中频繁创建对象
+     */
+    private static final int[] mLocation = new int[2];
+
+    /**
      * 判断是否可以滑动
      *
      * @param view
@@ -275,10 +280,9 @@ public class ScrollUtils {
         if (view == null) {
             return false;
         }
-        int[] position = new int[2];
-        view.getLocationOnScreen(position);
-        int left = position[0];
-        int top = position[1];
+        view.getLocationOnScreen(mLocation);
+        int left = mLocation[0];
+        int top = mLocation[1];
         int right = left + view.getMeasuredWidth();
         int bottom = top + view.getMeasuredHeight();
 
@@ -358,6 +362,10 @@ public class ScrollUtils {
      * @return
      */
     static View getScrolledView(View view) {
+        if (view == null) {
+            return null;
+        }
+
         View consecutiveView = null;
 
         // 先处理layout_scrollChild指定滑动view的情况
@@ -365,14 +373,19 @@ public class ScrollUtils {
 
         while (scrolledView instanceof IConsecutiveScroller) {
             consecutiveView = scrolledView;
-            scrolledView = ((IConsecutiveScroller) scrolledView).getCurrentScrollerView();
+            View next = ((IConsecutiveScroller) scrolledView).getCurrentScrollerView();
+            if (next == null) {
+                // 子类暂时没有可滚动的view，回退到上一层，避免返回null导致调用方NPE
+                break;
+            }
+            scrolledView = next;
 
             if (consecutiveView == scrolledView) {
                 break;
             }
         }
 
-        return scrolledView;
+        return scrolledView != null ? scrolledView : view;
     }
 
     /**

@@ -3,6 +3,7 @@ package com.donkingliang.consecutivescrollerdemo;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
@@ -19,6 +20,7 @@ import java.util.List;
 public class PermanentStickyActivity extends AppCompatActivity {
 
     private ConsecutiveScrollerLayout scrollerLayout;
+    private WebView webView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -28,6 +30,7 @@ public class PermanentStickyActivity extends AppCompatActivity {
         scrollerLayout = findViewById(R.id.scrollerLayout);
 
         WebView webView = findViewById(R.id.webView);
+        this.webView = webView;
         webView.loadUrl("https://github.com/donkingliang");
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -59,5 +62,18 @@ public class PermanentStickyActivity extends AppCompatActivity {
             }
         });
 
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (webView != null) {
+            // 先从父容器移除，再destroy，避免WebView持有Activity上下文导致泄漏
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }

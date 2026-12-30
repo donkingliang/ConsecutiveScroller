@@ -33,7 +33,10 @@ public class ConsecutiveViewPager2 extends FrameLayout implements IConsecutiveSc
 
     private int mAdjustHeight;
 
-    private static final int TAG_KEY = -123;
+    /**
+     * setTag使用的key，必须是合法的资源id，不能使用负数或硬编码值。
+     */
+    private static final int TAG_KEY = R.id.consecutive_viewpager2_attach_listener;
 
     public ConsecutiveViewPager2(@NonNull Context context) {
         super(context);

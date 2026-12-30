@@ -1,21 +1,15 @@
 package com.donkingliang.consecutivescroller;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
-import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.animation.AnimationUtils;
 import android.view.animation.Interpolator;
 import android.widget.AbsListView;
 import android.widget.EdgeEffect;
@@ -29,11 +23,9 @@ import androidx.core.view.NestedScrollingParent2;
 import androidx.core.view.NestedScrollingParentHelper;
 import androidx.core.view.ScrollingView;
 import androidx.core.view.ViewCompat;
-import androidx.core.widget.EdgeEffectCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -49,11 +41,6 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
     private String TAG;
 
     /**
-     * 屏幕高度
-     */
-    protected int mScreenHeightPixels;
-
-    /**
      * 越界拖动阻尼
      */
     protected float mDragRate = .5f;
@@ -67,29 +54,36 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * 底部越界最大距离
      * 单位：像素
      */
-    private int overDragMaxDistanceOfBottom;
+    int overDragMaxDistanceOfBottom;
 
     /**
      * 顶部越界最大距离
      * 单位：像素
      */
-    private int overDragMaxDistanceOfTop;
+    int overDragMaxDistanceOfTop;
 
     /**
-     * 越界回弹动画时长
+     * 越界回弹与黏性移动控制器
      */
-    protected int mReboundDuration = 300;
+    final OverScrollController mOverScrollController;
+
+    /**
+     * 滚动范围与可见子View计算器
+     */
+    final ScrollRangeCalculator mRangeCalculator;
+
+    /**
+     * 测量与布局控制器
+     */
+    final LayoutMeasureController mLayoutMeasureController;
+
     protected int mCurrentVelocity;
-    protected Interpolator mReboundInterpolator;
-    protected ValueAnimator reboundAnimator;
-    protected Runnable animationRunnable;
-    protected Handler mHandler = new Handler(Looper.getMainLooper());
 
     /**
      * 记录布局垂直的偏移量，它是包括了自己的偏移量(mScrollY)和所有子View的偏移量的总和，
      * 这个值不是真实的布局滑动偏移量，只是用于在滑动是记录和计算每次的滑动距离。
      */
-    private int mSecondScrollY;
+    int mSecondScrollY;
 
     /**
      * 联动容器可滚动的范围
@@ -99,65 +93,42 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
     /**
      * 联动容器滚动定位子view
      */
-    private OverScroller mScroller;
+    OverScroller mScroller;
 
     /**
-     * VelocityTracker
-     */
-    private VelocityTracker mVelocityTracker;
-    private VelocityTracker mAdjustVelocityTracker;
-    private int mAdjustYVelocity;
-
-    /**
-     * MaximumVelocity
-     */
-    private int mMaximumVelocity;
-
-    /**
-     * MinimumVelocity
+     * fling的最小速度，由ViewConfiguration初始化
      */
     private int mMinimumVelocity;
 
-    private int mTouchSlop;
+    /**
+     * VelocityTracker、触摸点、活动指针等手势状态由TouchHandler持有
+     */
+
+    static final int SCROLL_NONE = 0;
+    static final int SCROLL_VERTICAL = 1;
+    static final int SCROLL_HORIZONTAL = 2;
 
     /**
-     * 手指触摸屏幕时的触摸点
+     * 触摸处理类，负责手势方向判定与触摸事件分发
      */
-    private int mTouchY;
-    private int mEventX;
-    private int mEventY;
-
-    private HashMap<Integer, Float> mFixedYMap = new HashMap<>();
+    final TouchHandler mTouchHandler;
 
     /**
-     * 记录手指按下时的位置
+     * 触摸时嵌套滑动使用的偏移量数组，TouchHandler与滚动分发逻辑共享
      */
-    private final int[] mDownLocation = new int[2];
-
-    /**
-     * 是否处于状态
-     */
-    private boolean mTouching = false;
-
-    private static final int SCROLL_NONE = 0;
-    private static final int SCROLL_VERTICAL = 1;
-    private static final int SCROLL_HORIZONTAL = 2;
-    private int SCROLL_ORIENTATION = SCROLL_NONE;
+    final int[] mScrollOffset = new int[2];
+    final int[] mScrollConsumed = new int[2];
 
     /**
      * 滑动监听
      */
     protected OnScrollChangeListener mOnScrollChangeListener;
 
-    private int mActivePointerId = -1;
-
     private NestedScrollingParentHelper mParentHelper;
     private NestedScrollingChildHelper mChildHelper;
-    private final int[] mScrollOffset = new int[2];
-    private final int[] mScrollConsumed = new int[2];
 
-    private View mScrollToTopView;
-    private int mAdjust;
+    View mScrollToTopView;
+    int mAdjust;
 
     /**
      * 滑动到指定view，目标view的index
@@ -175,74 +146,50 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
     private int mCycleCount = 0;
     private static final int MAX_CYCLE_COUNT = 1000;
 
+    // 滑动子View内容到顶部/底部时，限制最大循环次数，防止异常情况下死循环
+    private static final int MAX_SCROLL_CHILD_CYCLE = 100;
+
     /**
      * 上边界阴影
      */
-    private EdgeEffect mEdgeGlowTop;
+    EdgeEffect mEdgeGlowTop;
     /**
      * 下边界阴影
      */
-    private EdgeEffect mEdgeGlowBottom;
+    EdgeEffect mEdgeGlowBottom;
 
     /**
      * fling时，保存最后的滑动位置，在下一帧时通过对比新的滑动位置，判断滑动的方向。
      */
-    private int mLastScrollerY;
-
-    /**
-     * 吸顶view是否常驻，不被推出屏幕
-     */
-    private boolean isPermanent;
+    int mLastScrollerY;
 
     /**
      * 禁用子view的水平滑动，如果ConsecutiveScrollerLayout下没有水平滑动的下级view，应该把它设置为true
      * 为true时，将不会分发滑动事件给子view，而是由ConsecutiveScrollerLayout处理，可以优化ConsecutiveScrollerLayout的滑动
      */
-    private boolean disableChildHorizontalScroll;
+    boolean disableChildHorizontalScroll;
 
     /**
      * 自动调整底部view的高度，使它不被吸顶布局覆盖。
      * 为true时，底部view的最大高度不大于 (父布局高度 - (当前吸顶view高度总高度 + mAdjustHeightOffset))
      */
-    private boolean mAutoAdjustHeightAtBottomView;
+    boolean mAutoAdjustHeightAtBottomView;
 
     /**
      * 自动调整底部view的高度时，额外的偏移量
      * 底部view需要调整高度 = 当前吸顶view高度总高度 + mAdjustHeightOffset
      */
-    private int mAdjustHeightOffset = 0;
+    int mAdjustHeightOffset = 0;
 
     /**
-     * 吸顶view到顶部的偏移量
+     * 吸顶逻辑控制器
      */
-    private int mStickyOffset = 0;
+    final StickyController mStickyController;
 
     /**
-     * 保存当前吸顶的view(普通吸顶模式中，正在吸顶的view只有一个)
+     * 吸顶是否常驻
      */
-    private View mCurrentStickyView;
-
-    /**
-     * 保存当前吸顶的view(常驻吸顶模式中，正在吸顶的view可能有多个)
-     */
-    private final List<View> mCurrentStickyViews = new ArrayList<>();
-    // 临时保存吸顶的view，用于判断吸顶view是否改变了
-    private final List<View> mTempStickyViews = new ArrayList<>();
-
-    private int mOldScrollY = 0;
-
-    private final List<View> mViews = new ArrayList<>();
-    private int mNestedYOffset = 0;
-
-    /**
-     * 普通吸顶模式,监听吸顶变化
-     */
-    private OnStickyChangeListener mOnStickyChangeListener;
-
-    /**
-     * 常驻吸顶模式,监听吸顶变化
-     */
-    private OnPermanentStickyChangeListener mOnPermanentStickyChangeListener;
+    boolean isPermanent;
 
     /**
      * The RecyclerView is not currently scrolling.
@@ -277,27 +224,6 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         }
     };
 
-    /**
-     * 是否触摸吸顶view并且不能触发布局滑动
-     * 注意：它不仅会判断自己的吸顶view，也会判断下级ConsecutiveScrollerLayout的吸顶view
-     */
-    private boolean isTouchNotTriggerScrollStick = false;
-
-    /**
-     * 判断手指触摸的view是否需要拦截事件
-     */
-    private boolean isIntercept = false;
-
-    /**
-     * 在快速滑动的过程中，触摸停止滑动
-     */
-    private boolean isBrake = false;
-
-    /**
-     * 当前是否不允许拦截滑动事件
-     */
-    private boolean isDisallowInterceptTouchEvent = false;
-
     public ConsecutiveScrollerLayout(Context context) {
         this(context, null);
     }
@@ -310,6 +236,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         super(context, attrs, defStyleAttr);
         TAG = this.getClass().getName();
         TypedArray a = null;
+        int stickyOffset = 0;
         try {
             a = context.obtainStyledAttributes(attrs, R.styleable.ConsecutiveScrollerLayout);
             //是否开启越界滚动模式
@@ -327,19 +254,24 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
             }
             isPermanent = a.getBoolean(R.styleable.ConsecutiveScrollerLayout_isPermanent, false);
             disableChildHorizontalScroll = a.getBoolean(R.styleable.ConsecutiveScrollerLayout_disableChildHorizontalScroll, false);
-            mStickyOffset = a.getDimensionPixelOffset(R.styleable.ConsecutiveScrollerLayout_stickyOffset, 0);
+            stickyOffset = a.getDimensionPixelOffset(R.styleable.ConsecutiveScrollerLayout_stickyOffset, 0);
             mAutoAdjustHeightAtBottomView = a.getBoolean(R.styleable.ConsecutiveScrollerLayout_autoAdjustHeightAtBottomView, false);
             mAdjustHeightOffset = a.getDimensionPixelOffset(R.styleable.ConsecutiveScrollerLayout_adjustHeightOffset, 0);
+            // 越界拖动阻尼，默认0.5f
+            mDragRate = a.getFloat(R.styleable.ConsecutiveScrollerLayout_overDragRate, mDragRate);
         } finally {
             if (a != null) {
                 a.recycle();
             }
         }
         mScroller = new OverScroller(getContext(), sQuinticInterpolator);
-        ViewConfiguration viewConfiguration = ViewConfiguration.get(context);
-        mMaximumVelocity = viewConfiguration.getScaledMaximumFlingVelocity();
-        mMinimumVelocity = viewConfiguration.getScaledMinimumFlingVelocity();
-        mTouchSlop = ViewConfiguration.getTouchSlop();
+        mMinimumVelocity = ViewConfiguration.get(getContext()).getScaledMinimumFlingVelocity();
+        mTouchHandler = new TouchHandler(this);
+        mStickyController = new StickyController(this);
+        mStickyController.initStickyOffset(stickyOffset);
+        mOverScrollController = new OverScrollController(this);
+        mRangeCalculator = new ScrollRangeCalculator(this);
+        mLayoutMeasureController = new LayoutMeasureController(this);
         // 确保联动容器调用onDraw()方法
         setWillNotDraw(false);
         // enable vertical scrollbar
@@ -351,9 +283,6 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         setChildrenDrawingOrderEnabled(true);
 
         setMotionEventSplittingEnabled(false);
-
-        //越界拖动回弹动画差值器
-        mReboundInterpolator = new OverScrollInterpolator(OverScrollInterpolator.INTERPOLATOR_VISCOUS_FLUID);
     }
 
     @Override
@@ -399,92 +328,14 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        resetScrollToTopView();
-
-        int contentWidth = 0;
-        int contentHeight = 0;
-
-        // 测量子view
-        List<View> children = getNonGoneChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-
-            // 父布局额外占用的高度空间，在测量子view时，子view的最大高度不大于父view的最大可用高度-heightUsed。
-            int heightUsed = 0;
-
-            // 测量底部view，并且需要自动调整高度时，计算吸顶部分占用的空间高度，作为测量子view的条件。
-            heightUsed = getAdjustHeightForChild(child);
-
-            measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, heightUsed);
-            contentWidth = Math.max(contentWidth, getContentWidth(child));
-            contentHeight += child.getMeasuredHeight();
-        }
-
-        setMeasuredDimension(measureSize(widthMeasureSpec, contentWidth + getPaddingLeft() + getPaddingRight()),
-                measureSize(heightMeasureSpec, contentHeight + getPaddingTop() + getPaddingBottom()));
+        int[] measuredSize = mLayoutMeasureController.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        setMeasuredDimension(measuredSize[0], measuredSize[1]);
     }
 
     /**
-     * 返回底部view需要调整的高度
-     * 只有mAutoAdjustHeightAtBottomView=true，并且child是底部view时有值，否则返回0
-     *
-     * @param child
-     * @return
+     * 根据MeasureSpec解析最终尺寸，供LayoutMeasureController使用
      */
-    private int getAdjustHeightForChild(View child) {
-        if (mAutoAdjustHeightAtBottomView && child == getChildAt(getChildCount() - 1)) {
-            return getAdjustHeight();
-        }
-        return 0;
-    }
-
-    /**
-     * 返回底部view需要调整的高度
-     * 普通吸顶模式：最后的吸顶view高度 + mAdjustHeightOffset
-     * 常驻吸顶模式：所有吸顶view高度 + mAdjustHeightOffset
-     * 需要过滤下沉吸顶
-     *
-     * @return
-     */
-    private int getAdjustHeight() {
-        List<View> children = getStickyChildren();
-
-        int adjustHeight = mAdjustHeightOffset;
-
-        int count = children.size();
-        if (isPermanent) {
-            // 常驻吸顶模式
-            for (int i = 0; i < count; i++) {
-                View child = children.get(i);
-                if (!isSink(child)) { // 过滤下沉吸顶View
-                    adjustHeight += child.getMeasuredHeight();
-                }
-            }
-        } else {
-            // 普通吸顶模式
-            for (int i = count - 1; i >= 0; i--) {
-                View child = children.get(i);
-                if (!isSink(child)) { // 过滤下沉吸顶View
-                    adjustHeight += child.getMeasuredHeight();
-                    break;
-                }
-            }
-        }
-
-        return adjustHeight;
-    }
-
-    private int getContentWidth(View child) {
-        int contentWidth = child.getMeasuredWidth();
-        MarginLayoutParams params = (LayoutParams) child.getLayoutParams();
-
-        contentWidth += params.leftMargin;
-        contentWidth += params.rightMargin;
-        return contentWidth;
-    }
-
-    private int measureSize(int measureSpec, int size) {
+    int measureSize(int measureSpec, int size) {
         int result = 0;
         int specMode = MeasureSpec.getMode(measureSpec);
         int specSize = MeasureSpec.getSize(measureSpec);
@@ -502,6 +353,17 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         return result;
     }
 
+    /**
+     * 返回底部view需要调整的高度
+     * 只有mAutoAdjustHeightAtBottomView=true，并且child是底部view时有值，否则返回0
+     *
+     * @param child
+     * @return
+     */
+    int getAdjustHeightForChild(View child) {
+        return mLayoutMeasureController.getAdjustHeightForChild(child);
+    }
+
     @Override
     protected void measureChildWithMargins(View child, int parentWidthMeasureSpec, int widthUsed, int parentHeightMeasureSpec, int heightUsed) {
         LayoutParamsUtils.invalidTopAndBottomMargin((LayoutParams) child.getLayoutParams());
@@ -510,86 +372,17 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        mScreenHeightPixels = getResources().getDisplayMetrics().heightPixels;
-        mScrollRange = 0;
-        int childTop = getPaddingTop();
-        int paddingLeft = getPaddingLeft();
-        int paddingRight = getPaddingRight();
-        int parentWidth = getMeasuredWidth();
-
-        List<View> children = getNonGoneChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-            int bottom = childTop + child.getMeasuredHeight();
-            int left = getChildLeft(child, parentWidth, paddingLeft, paddingRight);
-            child.layout(left, childTop, left + child.getMeasuredWidth(), bottom);
-            childTop = bottom;
-            // 联动容器可滚动最大距离
-            mScrollRange += child.getHeight();
-        }
-        // 联动容器可滚动range
-        mScrollRange -= getMeasuredHeight() - getPaddingTop() - getPaddingBottom();
-        // mScrollRange不能少于0
-        if (mScrollRange < 0) {
-            mScrollRange = 0;
-        }
+        mLayoutMeasureController.layoutChildren();
 
         // 布局发生变化，检测滑动位置
         checkLayoutChange(changed, false);
 
-        sortViews();
+        mStickyController.sortViews();
     }
 
     @Override
     public void requestLayout() {
         super.requestLayout();
-    }
-
-    private void sortViews() {
-        List<View> list = new ArrayList<>();
-        int count = getChildCount();
-        for (int i = 0; i < count; i++) {
-            View child = getChildAt(i);
-            if (!isStickyView(child) || isSink(child)) {
-                list.add(child);
-            }
-        }
-
-        for (int i = 0; i < count; i++) {
-            View child = getChildAt(i);
-            if (isStickyView(child) && !isSink(child)) {
-                list.add(child);
-            }
-        }
-        mViews.clear();
-        mViews.addAll(list);
-    }
-
-    /**
-     * 获取子view的left
-     */
-    private int getChildLeft(View child, int parentWidth, int paddingLeft, int paddingRight) {
-        LayoutParams lp = (LayoutParams) child.getLayoutParams();
-        switch (lp.align) {
-
-            case RIGHT:
-                return parentWidth - child.getMeasuredWidth() - paddingRight - lp.rightMargin;
-
-            case CENTER:
-                return paddingLeft + lp.leftMargin + ((parentWidth - child.getMeasuredWidth()
-                        - paddingLeft - lp.leftMargin - paddingRight - lp.rightMargin) / 2);
-            case LEFT:
-            default:
-                return paddingLeft + lp.leftMargin;
-        }
-    }
-
-    private void resetScrollToTopView() {
-        mScrollToTopView = findFirstVisibleView();
-        if (mScrollToTopView != null) {
-            mAdjust = getScrollY() - mScrollToTopView.getTop();
-        }
     }
 
     @Override
@@ -610,403 +403,61 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
     @Override
     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
         super.requestDisallowInterceptTouchEvent(disallowIntercept);
-        isDisallowInterceptTouchEvent = disallowIntercept;
+        mTouchHandler.setDisallowInterceptTouchEvent(disallowIntercept);
+    }
+
+    /**
+     * 供TouchHandler调用的View父类方法桥接，触摸逻辑拆分后仍需调用super实现。
+     */
+    boolean superDispatchTouchEvent(MotionEvent ev) {
+        return super.dispatchTouchEvent(ev);
+    }
+
+    boolean superOnInterceptTouchEvent(MotionEvent ev) {
+        return super.onInterceptTouchEvent(ev);
+    }
+
+    boolean superOnTouchEvent(MotionEvent ev) {
+        return super.onTouchEvent(ev);
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        final int actionIndex = ev.getActionIndex();
-
-        if (SCROLL_ORIENTATION == SCROLL_HORIZONTAL) {
-            // 如果是横向滑动，设置ev的y坐标始终为开始的坐标，避免子view自己消费了垂直滑动事件。
-            if (mActivePointerId != -1 && mFixedYMap.get(mActivePointerId) != null) {
-                final int pointerIndex = ev.findPointerIndex(mActivePointerId);
-                if (pointerIndex < 0 || pointerIndex >= ev.getPointerCount()) {
-                    return false;
-                }
-
-                ev.offsetLocation(0, mFixedYMap.get(mActivePointerId) - ev.getY(pointerIndex));
-            }
-        }
-
-        MotionEvent vtev = MotionEvent.obtain(ev);
-
-        if (vtev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            mNestedYOffset = 0;
-        }
-        vtev.offsetLocation(0, mNestedYOffset);
-
-        /**
-         * 打断动画
-         */
-        interceptAnimatorByAction(vtev.getAction());
-
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                mCurrentVelocity = 0;
-                isBrake = mScrollState == SCROLL_STATE_SETTLING;
-
-                // 停止滑动
-                stopScroll();
-                mTouching = true;
-                checkTargetsScroll(false, false);
-                SCROLL_ORIENTATION = SCROLL_NONE;
-                mActivePointerId = ev.getPointerId(actionIndex);
-                mFixedYMap.put(mActivePointerId, ev.getY(actionIndex));
-                mEventY = (int) ev.getY(actionIndex);
-                mEventX = (int) ev.getX(actionIndex);
-
-                initOrResetAdjustVelocityTracker();
-                mAdjustVelocityTracker.addMovement(vtev);
-
-                startNestedScroll(ViewCompat.SCROLL_AXIS_VERTICAL, ViewCompat.TYPE_TOUCH);
-
-                mDownLocation[0] = ScrollUtils.getRawX(this, ev, actionIndex);
-                mDownLocation[1] = ScrollUtils.getRawY(this, ev, actionIndex);
-                isIntercept = isIntercept(mDownLocation[0], mDownLocation[1]);
-                isTouchNotTriggerScrollStick = ScrollUtils.isTouchNotTriggerScrollStick(this, mDownLocation[0], mDownLocation[1]);
-                break;
-            case MotionEvent.ACTION_POINTER_DOWN:
-                mActivePointerId = ev.getPointerId(actionIndex);
-                mFixedYMap.put(mActivePointerId, ev.getY(actionIndex));
-                mEventY = (int) ev.getY(actionIndex);
-                mEventX = (int) ev.getX(actionIndex);
-                if (!isDisallowInterceptTouchEvent) {
-                    // 改变滑动的手指，如果能够拦截事件, 重新询问事件拦截
-                    requestDisallowInterceptTouchEvent(false);
-                }
-                mDownLocation[0] = ScrollUtils.getRawX(this, ev, actionIndex);
-                mDownLocation[1] = ScrollUtils.getRawY(this, ev, actionIndex);
-                isIntercept = isIntercept(mDownLocation[0], mDownLocation[1]);
-                isTouchNotTriggerScrollStick = ScrollUtils.isTouchNotTriggerScrollStick(this, mDownLocation[0], mDownLocation[1]);
-
-                initAdjustVelocityTrackerIfNotExists();
-                mAdjustVelocityTracker.addMovement(vtev);
-
-                break;
-            case MotionEvent.ACTION_MOVE:
-
-                final int pointerIndex = ev.findPointerIndex(mActivePointerId);
-                if (pointerIndex < 0 || pointerIndex >= ev.getPointerCount()) {
-                    return false;
-                }
-
-                initAdjustVelocityTrackerIfNotExists();
-                mAdjustVelocityTracker.addMovement(vtev);
-
-                int offsetY = (int) ev.getY(pointerIndex) - mEventY;
-                int offsetX = (int) ev.getX(pointerIndex) - mEventX;
-                if (SCROLL_ORIENTATION == SCROLL_NONE
-                        && (isIntercept || isIntercept(ev))) {
-                    if (disableChildHorizontalScroll) {
-                        if (Math.abs(offsetY) >= mTouchSlop) {
-                            SCROLL_ORIENTATION = SCROLL_VERTICAL;
-                        }
-                    } else {
-                        if (Math.abs(offsetX) > Math.abs(offsetY)) {
-                            if (Math.abs(offsetX) >= mTouchSlop) {
-                                SCROLL_ORIENTATION = SCROLL_HORIZONTAL;
-                                // 如果是横向滑动，设置ev的y坐标始终为开始的坐标，避免子view自己消费了垂直滑动事件。
-                                if (mActivePointerId != -1 && mFixedYMap.get(mActivePointerId) != null) {
-                                    final int pointerIn = ev.findPointerIndex(mActivePointerId);
-                                    if (pointerIn >= 0 && pointerIndex < ev.getPointerCount()) {
-                                        ev.offsetLocation(0, mFixedYMap.get(mActivePointerId) - ev.getY(pointerIn));
-                                    }
-                                }
-                            }
-                        } else {
-                            if (Math.abs(offsetY) >= mTouchSlop) {
-                                SCROLL_ORIENTATION = SCROLL_VERTICAL;
-                            }
-                        }
-                    }
-
-                    if (SCROLL_ORIENTATION == SCROLL_NONE) {
-                        return true;
-                    }
-                }
-
-                mEventY = (int) ev.getY(pointerIndex);
-                mEventX = (int) ev.getX(pointerIndex);
-
-                break;
-            case MotionEvent.ACTION_POINTER_UP:
-                mFixedYMap.remove(ev.getPointerId(actionIndex));
-                if (mActivePointerId == ev.getPointerId(actionIndex)) { // 如果松开的是活动手指, 让还停留在屏幕上的最后一根手指作为活动手指
-                    // This was our active pointer going up. Choose a new
-                    // active pointer and adjust accordingly.
-                    // pointerIndex都是像0, 1, 2这样连续的
-                    final int newPointerIndex = actionIndex == 0 ? 1 : 0;
-                    mActivePointerId = ev.getPointerId(newPointerIndex);
-                    mFixedYMap.put(mActivePointerId, ev.getY(newPointerIndex));
-                    mEventY = (int) ev.getY(newPointerIndex);
-                    mEventX = (int) ev.getX(newPointerIndex);
-                    mDownLocation[0] = ScrollUtils.getRawX(this, ev, newPointerIndex);
-                    mDownLocation[1] = ScrollUtils.getRawY(this, ev, newPointerIndex);
-                    isIntercept = isIntercept(mDownLocation[0], mDownLocation[1]);
-                    isTouchNotTriggerScrollStick = ScrollUtils.isTouchNotTriggerScrollStick(this, mDownLocation[0], mDownLocation[1]);
-                }
-                initAdjustVelocityTrackerIfNotExists();
-                mAdjustVelocityTracker.addMovement(vtev);
-
-                break;
-            case MotionEvent.ACTION_CANCEL:
-            case MotionEvent.ACTION_UP:
-                if (mAdjustVelocityTracker != null) {
-                    mAdjustVelocityTracker.addMovement(vtev);
-                    mAdjustVelocityTracker.computeCurrentVelocity(1000, mMaximumVelocity);
-                    int yVelocity = (int) mAdjustVelocityTracker.getYVelocity();
-                    mCurrentVelocity = yVelocity;
-
-                    // 记录AdjustVelocity的fling速度
-                    mAdjustYVelocity = Math.max(-mMaximumVelocity, Math.min(yVelocity, mMaximumVelocity));
-                    recycleAdjustVelocityTracker();
-                    int touchX = ScrollUtils.getRawX(this, ev, actionIndex);
-                    int touchY = ScrollUtils.getRawY(this, ev, actionIndex);
-                    View targetView = getTouchTarget(touchX, touchY);
-                    boolean canScrollVerticallyChild = ScrollUtils.canScrollVertically(targetView);
-                    boolean canScrollHorizontallyChild = ScrollUtils.isHorizontalScroll(this, touchX, touchY);
-                    if (SCROLL_ORIENTATION != SCROLL_VERTICAL && canScrollVerticallyChild
-                            && Math.abs(yVelocity) >= mMinimumVelocity
-                            && !canScrollHorizontallyChild) {
-                        //如果当前是横向滑动，但是触摸的控件可以垂直滑动，并且产生垂直滑动的fling事件，
-                        // 为了不让这个控件垂直fling，把事件设置为MotionEvent.ACTION_CANCEL。
-                        ev.setAction(MotionEvent.ACTION_CANCEL);
-                    }
-
-                    if (SCROLL_ORIENTATION != SCROLL_VERTICAL && !ScrollUtils.isConsecutiveScrollParent(this)
-                            && isIntercept(ev) && Math.abs(yVelocity) >= mMinimumVelocity) {
-                        if (SCROLL_ORIENTATION == SCROLL_NONE || !canScrollHorizontallyChild) {
-                            fling(-mAdjustYVelocity);
-                        }
-                    }
-                }
-
-                mEventY = 0;
-                mEventX = 0;
-                mTouching = false;
-                mDownLocation[0] = 0;
-                mDownLocation[1] = 0;
-                isTouchNotTriggerScrollStick = false;
-                isIntercept = false;
-                overSpinner();
-                break;
-        }
-
-        vtev.recycle();
-
-        boolean dispatch = super.dispatchTouchEvent(ev);
-
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_CANCEL:
-            case MotionEvent.ACTION_UP:
-                SCROLL_ORIENTATION = SCROLL_NONE;
-                mAdjustYVelocity = 0;
-                mFixedYMap.clear();
-                mActivePointerId = -1;
-                if (mScroller.isFinished()) {
-                    setScrollState(SCROLL_STATE_IDLE);
-                }
-                break;
-        }
-
-        return dispatch;
+        return mTouchHandler.dispatchTouchEvent(ev);
     }
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                initOrResetVelocityTracker();
-                mVelocityTracker.addMovement(ev);
-                break;
-
-            case MotionEvent.ACTION_MOVE:
-
-                // 需要拦截事件
-                if (SCROLL_ORIENTATION != SCROLL_HORIZONTAL
-                        && (isIntercept || isIntercept(ev))) {
-                    return true;
-                }
-                break;
-            case MotionEvent.ACTION_CANCEL:
-            case MotionEvent.ACTION_UP:
-                stopNestedScroll(ViewCompat.TYPE_TOUCH);
-
-                if (isBrake && SCROLL_ORIENTATION == SCROLL_NONE) {
-                    return true;
-                }
-                break;
-        }
-        return super.onInterceptTouchEvent(ev);
+        return mTouchHandler.onInterceptTouchEvent(ev);
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-
-        if (ScrollUtils.isConsecutiveScrollParent(this) // 如果父级容器设置isConsecutive：true，则自己不消费滑动
-                || isTouchNotTriggerScrollStick) { // 触摸正在吸顶的view，不消费滑动
-            return super.onTouchEvent(ev);
-        }
-
-        MotionEvent vtev = MotionEvent.obtain(ev);
-
-        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            mNestedYOffset = 0;
-        }
-        vtev.offsetLocation(0, mNestedYOffset);
-
-        final int pointerIndex = ev.findPointerIndex(mActivePointerId);
-        if (pointerIndex < 0 || pointerIndex >= ev.getPointerCount()) {
-            return false;
-        }
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                startNestedScroll(ViewCompat.SCROLL_AXIS_VERTICAL, ViewCompat.TYPE_TOUCH);
-
-            case MotionEvent.ACTION_POINTER_DOWN:
-            case MotionEvent.ACTION_POINTER_UP:
-                mTouchY = (int) ev.getY(pointerIndex);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (mTouchY == 0) {
-                    mTouchY = (int) ev.getY(pointerIndex);
-                    return true;
-                }
-
-                mScrollConsumed[1] = 0;
-                int y = (int) ev.getY(pointerIndex);
-                int deltaY = mTouchY - y;
-                mTouchY = y;
-                if (dispatchNestedPreScroll(0, deltaY, mScrollConsumed, mScrollOffset, ViewCompat.TYPE_TOUCH)) {
-                    deltaY -= mScrollConsumed[1];
-                    ev.offsetLocation(0, mScrollOffset[1]);
-                    mNestedYOffset += mScrollOffset[1];
-                    mTouchY -= mScrollOffset[1];
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                }
-
-                int oldScrollY = mSecondScrollY;
-
-                if (mScrollState != SCROLL_STATE_DRAGGING) {
-                    boolean startScroll = false;
-                    if (canScrollVertically() && Math.abs(deltaY) > 0) {
-                        startScroll = true;
-                    }
-                    if (startScroll) {
-                        setScrollState(SCROLL_STATE_DRAGGING);
-                    }
-                }
-
-                if (mScrollState == SCROLL_STATE_DRAGGING) {
-                    dispatchScroll(deltaY);
-                }
-
-                final int scrolledDeltaY = mSecondScrollY - oldScrollY;
-
-                if (scrolledDeltaY != 0) {
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                }
-
-                deltaY = deltaY - scrolledDeltaY;
-                if (dispatchNestedScroll(0, scrolledDeltaY, 0, deltaY, mScrollOffset,
-                        ViewCompat.TYPE_TOUCH)) {
-                    deltaY += mScrollOffset[1];
-                    mTouchY -= mScrollOffset[1];
-                    mNestedYOffset += mScrollOffset[1];
-                    ev.offsetLocation(0, mScrollOffset[1]);
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                }
-
-                // 判断是否显示边界阴影 额外判断是否设置了越界拖动，如果设置了越界拖动，则不显示边界阴影
-                final int range = getScrollRange();
-                final int overscrollMode = getOverScrollMode();
-                boolean canOverscroll = overscrollMode == View.OVER_SCROLL_ALWAYS
-                        || (overscrollMode == View.OVER_SCROLL_IF_CONTENT_SCROLLS && range > 0);
-                if (canOverscroll) {
-                    ensureGlows();
-                    final int pulledToY = oldScrollY + deltaY;
-                    if (pulledToY < 0 && overDragMaxDistanceOfTop <= 0) {
-                        // 滑动距离超出顶部边界，设置阴影
-                        EdgeEffectCompat.onPull(mEdgeGlowTop, (float) deltaY / getHeight(),
-                                ev.getX(pointerIndex) / getWidth());
-                        if (!mEdgeGlowBottom.isFinished()) {
-                            mEdgeGlowBottom.onRelease();
-                        }
-                    } else if (pulledToY > range && overDragMaxDistanceOfBottom <= 0) {
-                        // 滑动距离超出底部边界，设置阴影
-                        EdgeEffectCompat.onPull(mEdgeGlowBottom, (float) deltaY / getHeight(),
-                                1.f - ev.getX(pointerIndex)
-                                        / getWidth());
-                        if (!mEdgeGlowTop.isFinished()) {
-                            mEdgeGlowTop.onRelease();
-                        }
-                    }
-                    if (mEdgeGlowTop != null
-                            && (!mEdgeGlowTop.isFinished() || !mEdgeGlowBottom.isFinished())) {
-                        ViewCompat.postInvalidateOnAnimation(this);
-                    }
-                }
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                endDrag();
-                mTouchY = 0;
-                recycleVelocityTracker();
-                setScrollState(SCROLL_STATE_IDLE);
-                break;
-            case MotionEvent.ACTION_UP:
-                endDrag();
-                mTouchY = 0;
-
-                if (mVelocityTracker != null) {
-                    mVelocityTracker.addMovement(vtev);
-                    mVelocityTracker.computeCurrentVelocity(1000, mMaximumVelocity);
-                    int yVelocity = (int) mVelocityTracker.getYVelocity();
-                    yVelocity = Math.max(-mMaximumVelocity, Math.min(yVelocity, mMaximumVelocity));
-                    if (yVelocity == 0 && mAdjustYVelocity != 0) {
-                        // 如果VelocityTracker没有检测到fling速度，并且mAdjustYVelocity记录到速度，就已mAdjustYVelocity为准，
-                        // 避免快速上下滑动时，fling失效。
-                        yVelocity = mAdjustYVelocity;
-                    }
-                    fling(-yVelocity);
-                    recycleVelocityTracker();
-                }
-                break;
-        }
-        if (mVelocityTracker != null) {
-            mVelocityTracker.addMovement(vtev);
-        }
-        vtev.recycle();
-        return true;
+        return mTouchHandler.onTouchEvent(ev);
     }
 
-    private boolean canScrollVertically() {
+    boolean canScrollVertically() {
         //新增判断是否开启了越界滑动模式
         return !isScrollTop() || !isScrollBottom() || overDragMode;
     }
 
     @Override
     protected int getChildDrawingOrder(int childCount, int drawingPosition) {
-        if (mViews.size() > drawingPosition) {
-            int index = indexOfChild(mViews.get(drawingPosition));
-            if (index != -1) {
-                return index;
-            }
+        int index = mStickyController.getChildDrawingOrder(childCount, drawingPosition);
+        if (index != -1) {
+            return index;
         }
         return super.getChildDrawingOrder(childCount, drawingPosition);
     }
 
     int getDrawingPosition(View child) {
-        return mViews.indexOf(child);
+        return mStickyController.getDrawingPosition(child);
     }
 
     @Override
     public void draw(Canvas canvas) {
         super.draw(canvas);
-        if (mOldScrollY != getScrollY()) {
-            mOldScrollY = getScrollY();
-            resetSticky();
-        }
+        mStickyController.onDrawScrollChanged(getScrollY());
 
         // 绘制边界阴影
         if (mEdgeGlowTop != null) {
@@ -1057,17 +508,24 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         }
     }
 
-    private int getScrollRange() {
-        int scrollRange = 0;
-        if (getChildCount() > 0) {
-            int childSize = computeVerticalScrollRange();
-            int parentSpace = getHeight() - getPaddingTop() - getPaddingBottom();
-            scrollRange = Math.max(0, childSize - parentSpace);
-        }
-        return scrollRange;
+    int getScrollRange() {
+        return mRangeCalculator.getScrollRange();
     }
 
-    private void fling(int velocityY) {
+    void ensureGlows() {
+        if (getOverScrollMode() != View.OVER_SCROLL_NEVER) {
+            if (mEdgeGlowTop == null) {
+                Context context = getContext();
+                mEdgeGlowTop = new EdgeEffect(context);
+                mEdgeGlowBottom = new EdgeEffect(context);
+            }
+        } else {
+            mEdgeGlowTop = null;
+            mEdgeGlowBottom = null;
+        }
+    }
+
+    void fling(int velocityY) {
         if (Math.abs(velocityY) > mMinimumVelocity) {
             if (!dispatchNestedPreFling(0, (float) velocityY)) {
                 boolean canScroll = (velocityY < 0 && !isScrollTop()) || (velocityY > 0 && !isScrollBottom());
@@ -1176,61 +634,14 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return 是否成功打断
      */
     protected boolean interceptAnimatorByAction(int action) {
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (reboundAnimator != null) {
-                reboundAnimator.setDuration(0);//cancel会触发End调用，可以判断0来确定是否被cancel
-                reboundAnimator.cancel();//会触发 cancel 和 end 调用
-                reboundAnimator = null;
-            }
-            animationRunnable = null;
-        }
-        return reboundAnimator != null;
+        return mOverScrollController.interceptAnimatorByAction(action);
     }
 
-    protected class BounceRunnable implements Runnable {
-        int mFrame = 0;
-        int mFrameDelay = 10;
-        int mSmoothDistance;
-        long mLastTime;
-        float mOffset = 0;
-        float mVelocity;
-
-        /**
-         * @param velocity 大于0 为往底部走 否则 为往顶部走
-         */
-        BounceRunnable(float velocity, int smoothDistance) {
-            mVelocity = velocity;
-            mSmoothDistance = smoothDistance;
-            mLastTime = AnimationUtils.currentAnimationTimeMillis();
-            mHandler.postDelayed(this, mFrameDelay);
-        }
-
-        @Override
-        public void run() {
-            if (animationRunnable == this) {
-//                mVelocity *= Math.pow(0.45f, ++mFrame * 2);//回弹滚动数度衰减
-                mVelocity *= Math.pow(0.85f, ++mFrame * 2);//回弹滚动数度衰减
-                long now = AnimationUtils.currentAnimationTimeMillis();
-                float t = 1f * (now - mLastTime) / 1000;
-                float velocity = mVelocity * t;
-                if (Math.abs(velocity) >= 1) {
-                    mLastTime = now;
-                    mOffset += velocity;
-                    int oldScrollY = getScrollY();
-                    moveSpinnerInfinitely(mOffset);
-                    if (oldScrollY != mSecondScrollY) {
-                        scrollChange(mSecondScrollY, oldScrollY);
-                    }
-                    mHandler.postDelayed(this, mFrameDelay);
-                } else {
-                    animationRunnable = null;
-                    int startY = getScrollY();
-                    int duration;
-                    duration = 10 * Math.min(Math.max((int) Util.px2dp(Math.abs(startY - mSmoothDistance)), 30), 100);
-                    animSpinner(startY, mSmoothDistance, 0, mReboundInterpolator, duration);
-                }
-            }
-        }
+    /**
+     * 取消越界回弹动画以及惯性滚动的回调
+     */
+    void cancelOverScrollAnimation() {
+        mOverScrollController.cancelAnimation();
     }
 
     /**
@@ -1239,35 +650,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param spinner 偏移量
      */
     protected void moveSpinnerInfinitely(float spinner) {
-        final View thisView = this;
-
-        final float maxDragHeight;
-
-        final double M;
-        final double H = Math.max(mScreenHeightPixels / 2, thisView.getHeight());
-        final double x;
-        final double y;
-        int finalScrollY;
-        if (spinner > 0) {
-            //偏移量为正数 则是 底部越界 向上拖拽
-            maxDragHeight = overDragMaxDistanceOfBottom;
-            M = maxDragHeight;
-            x = Math.max(0, spinner * mDragRate);
-            y = Math.min(M * (1 - Math.pow(100, -x / (H == 0 ? 1 : H))), x);// 公式 y = M(1-100^(-x/H))
-        } else {
-            //偏移量为负数 则是 顶部越界 拖拽
-            maxDragHeight = overDragMaxDistanceOfBottom;
-            M = maxDragHeight;
-            x = -Math.min(0, spinner * mDragRate);
-            y = -Math.min(M * (1 - Math.pow(100, -x / (H == 0 ? 1 : H))), x);// 公式 y = M(1-100^(-x/H))
-        }
-        int mSpinner = (int) y;
-        if (Math.abs(spinner) >= 1 && mSpinner == 0) {
-            mSpinner = (int) spinner;
-        }
-        finalScrollY = getScrollY() + mSpinner;
-        mSecondScrollY += mSpinner;
-        scrollSelf(finalScrollY);
+        mOverScrollController.moveSpinnerInfinitely(spinner);
     }
 
     /**
@@ -1280,45 +663,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return ValueAnimator or null
      */
     protected ValueAnimator animSpinner(int startSpinner, int endSpinner, int startDelay, Interpolator interpolator, int duration) {
-        if (startSpinner != endSpinner) {
-            if (reboundAnimator != null) {
-                reboundAnimator.setDuration(0);//cancel会触发End调用，可以判断0来确定是否被cancel
-                reboundAnimator.cancel();//会触发 cancel 和 end 调用
-                reboundAnimator = null;
-            }
-            animationRunnable = null;
-            reboundAnimator = ValueAnimator.ofInt(startSpinner, endSpinner);
-            reboundAnimator.setDuration(duration);
-            reboundAnimator.setInterpolator(interpolator);
-            reboundAnimator.addListener(new AnimatorListenerAdapter() {
-                @Override
-                public void onAnimationEnd(Animator animation) {
-                    if (animation != null && animation.getDuration() == 0) {
-                        /*
-                         * 2020-3-15 修复
-                         * onAnimationEnd 因为 cancel 调用是, 同样触发 onAnimationEnd 导致的各种问题
-                         * 在取消之前调用 reboundAnimator.setDuration(0) 来标记动画被取消
-                         */
-                        return;
-                    }
-                    reboundAnimator = null;
-                    checkTargetsScroll(false, false);
-                }
-            });
-            reboundAnimator.addUpdateListener(animation -> {
-                int animatedValue = (int) animation.getAnimatedValue();
-                int oldScrollY = computeVerticalScrollOffset();
-                scrollSelf(animatedValue);
-                mSecondScrollY = computeVerticalScrollOffset();
-                if (oldScrollY != mSecondScrollY) {
-                    scrollChange(mSecondScrollY, oldScrollY);
-                }
-            });
-            reboundAnimator.setStartDelay(startDelay);
-            reboundAnimator.start();
-            return reboundAnimator;
-        }
-        return null;
+        return mOverScrollController.animSpinner(startSpinner, endSpinner, startDelay, interpolator, duration);
     }
 
     /**
@@ -1327,15 +672,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param velocity 速度
      */
     protected void animSpinnerBounce(final float velocity) {
-        if (reboundAnimator == null) {
-            if (velocity < 0 && overDragMaxDistanceOfTop > 0) {
-                //顶部越界 回弹到 0
-                animationRunnable = new BounceRunnable(velocity, 0);
-            } else if (velocity > 0 && overDragMaxDistanceOfBottom > 0) {
-                //底部越界 回弹到 mScrollRange
-                animationRunnable = new BounceRunnable(velocity, mScrollRange);
-            }
-        }
+        mOverScrollController.animSpinnerBounce(velocity);
     }
 
     /**
@@ -1343,40 +680,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * 开始执行回弹动画
      */
     protected void overSpinner() {
-        //还在滑动中则无视
-        int mScrollY = getScrollY();
-        if (mScrollY < 0) {
-            if (reboundAnimator == null) {
-                animSpinner(mScrollY, 0,
-                        0, mReboundInterpolator, mReboundDuration);
-            }
-        } else if (mScrollY > mScrollRange) {
-            if (reboundAnimator == null) {
-                //这里是底部回弹，需要用总滑动高度减去超出的部分
-                animSpinner(mScrollY, mScrollRange,
-                        0, mReboundInterpolator, mReboundDuration);
-            }
-        }
-    }
-
-    private void endDrag() {
-        if (mEdgeGlowTop != null) {
-            mEdgeGlowTop.onRelease();
-            mEdgeGlowBottom.onRelease();
-        }
-    }
-
-    private void ensureGlows() {
-        if (getOverScrollMode() != View.OVER_SCROLL_NEVER) {
-            if (mEdgeGlowTop == null) {
-                Context context = getContext();
-                mEdgeGlowTop = new EdgeEffect(context);
-                mEdgeGlowBottom = new EdgeEffect(context);
-            }
-        } else {
-            mEdgeGlowTop = null;
-            mEdgeGlowBottom = null;
-        }
+        mOverScrollController.overSpinner();
     }
 
     /**
@@ -1384,7 +688,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      *
      * @param offset
      */
-    private void dispatchScroll(int offset) {
+    void dispatchScroll(int offset) {
         if (offset > 0) {
             scrollUp(offset);
         } else if (offset < 0) {
@@ -1451,7 +755,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                     mSecondScrollY += scrollOffset;
                     remainder = remainder - scrollOffset;
                 }
-            } else if (mTouching) {
+            } else if (mTouchHandler.isTouching()) {
                 //向上拖动底部越界 或 顶部越界 向上拖动自身退回顶部
                 if (scrollY < 0 && remainder > Math.abs(scrollY)) {
                     //向上拖动自身退回顶部, 自身只消费该消费的，剩余的给到子view
@@ -1474,7 +778,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                 //如果fling的停止点没有越界，则停止回弹动画，走这里
                 if (!mScroller.isFinished() && mScroller.getFinalY() > 0 && scrollY < 0) {
                     //如果正在走回弹动画，这里直接截停回弹动画
-                    if (reboundAnimator != null) {
+                    if (mOverScrollController.isReboundAnimatorRunning()) {
                         interceptAnimatorByAction(MotionEvent.ACTION_DOWN);
                     }
                     if (remainder > Math.abs(scrollY)) {
@@ -1558,7 +862,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                     mSecondScrollY += scrollOffset;
                     remainder = remainder - scrollOffset;
                 }
-            } else if (mTouching) {
+            } else if (mTouchHandler.isTouching()) {
                 //顶部越界 向下拖动增加越界距离 或 底部越界 向下拖动自身退回底部，减少越界距离
                 //当前越界距离
                 int diff = scrollY - mScrollRange;
@@ -1582,7 +886,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                 //如果fling的停止点没有越界，则停止回弹动画，走这里
                 if (!mScroller.isFinished() && mScroller.getFinalY() < mScrollRange && scrollY > mScrollRange) {
                     //如果正在走回弹动画，这里直接截停回弹动画
-                    if (reboundAnimator != null) {
+                    if (mOverScrollController.isReboundAnimatorRunning()) {
                         interceptAnimatorByAction(MotionEvent.ACTION_DOWN);
                     }
                     int diff = mScrollRange - scrollY;
@@ -1619,21 +923,9 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         dispatchScroll(y - mSecondScrollY);
     }
 
-    private void scrollChange(int scrollY, int oldScrollY) {
+    void scrollChange(int scrollY, int oldScrollY) {
         if (mOnScrollChangeListener != null) {
             mOnScrollChangeListener.onScrollChange(this, scrollY, oldScrollY, mScrollState);
-        }
-    }
-
-    private void stickyChange(View oldStickyView, View newStickyView) {
-        if (mOnStickyChangeListener != null) {
-            mOnStickyChangeListener.onStickyChange(oldStickyView, newStickyView);
-        }
-    }
-
-    private void permanentStickyChange(List<View> mCurrentStickyViews) {
-        if (mOnPermanentStickyChangeListener != null) {
-            mOnPermanentStickyChangeListener.onStickyChange(mCurrentStickyViews);
         }
     }
 
@@ -1642,7 +934,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      *
      * @param y
      */
-    private void scrollSelf(int y) {
+    void scrollSelf(int y) {
         int scrollY = y;
         // 边界检测 新增条件为 超过最大越界距离才重设
         if (scrollY < 0 && Math.abs(scrollY) > Math.abs(overDragMaxDistanceOfTop)) {
@@ -1680,13 +972,23 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         }
     }
 
+    /**
+     * 延迟检查布局变化的任务，用于合并连续的checkLayoutChange调用
+     */
+    private Runnable mCheckLayoutChangeRunnable;
+
     public void checkLayoutChange() {
-        postDelayed(new Runnable() {
+        if (mCheckLayoutChangeRunnable != null) {
+            removeCallbacks(mCheckLayoutChangeRunnable);
+        }
+        mCheckLayoutChangeRunnable = new Runnable() {
             @Override
             public void run() {
+                mCheckLayoutChangeRunnable = null;
                 checkLayoutChange(false, true);
             }
-        }, 20);
+        };
+        postDelayed(mCheckLayoutChangeRunnable, 20);
     }
 
     /**
@@ -1719,14 +1021,14 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         mAdjust = 0;
 
 //        resetChildren();
-        resetSticky();
+        mStickyController.resetSticky();
     }
 
     /**
      * 校验子view内容滚动位置是否正确
      */
-    private void checkTargetsScroll(boolean isLayoutChange, boolean isForce) {
-        if (!isForce && (mTouching || !mScroller.isFinished() || mScrollToIndex != -1)) {
+    void checkTargetsScroll(boolean isLayoutChange, boolean isForce) {
+        if (!isForce && (mTouchHandler.isTouching() || !mScroller.isFinished() || mScrollToIndex != -1)) {
             return;
         }
         int oldScrollY = computeVerticalScrollOffset();
@@ -1803,7 +1105,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
             }
         }
 
-        resetSticky();
+        mStickyController.resetSticky();
     }
 
     /**
@@ -1813,6 +1115,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      */
     void scrollChildContentToTop(View target) {
         int scrollY = 0;
+        int cycleCount = 0;
         do {
             scrollY = 0;
             int offset = ScrollUtils.getScrollTopOffset(target);
@@ -1821,7 +1124,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                 scrollChild(target, offset);
                 scrollY = childOldScrollY - ScrollUtils.computeVerticalScrollOffset(target);
             }
-        } while (scrollY != 0);
+        } while (scrollY != 0 && ++cycleCount < MAX_SCROLL_CHILD_CYCLE);
     }
 
     /**
@@ -1831,6 +1134,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      */
     void scrollChildContentToBottom(View target) {
         int scrollY = 0;
+        int cycleCount = 0;
         do {
             scrollY = 0;
             int offset = ScrollUtils.getScrollBottomOffset(target);
@@ -1839,7 +1143,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
                 scrollChild(target, offset);
                 scrollY = childOldScrollY - ScrollUtils.computeVerticalScrollOffset(target);
             }
-        } while (scrollY != 0);
+        } while (scrollY != 0 && ++cycleCount < MAX_SCROLL_CHILD_CYCLE);
     }
 
     /**
@@ -1852,69 +1156,11 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
     }
 
     /**
-     * 初始化VelocityTracker
-     */
-    private void initOrResetVelocityTracker() {
-        if (mVelocityTracker == null) {
-            mVelocityTracker = VelocityTracker.obtain();
-        } else {
-            mVelocityTracker.clear();
-        }
-    }
-
-    /**
-     * 初始化VelocityTracker
-     */
-    private void initVelocityTrackerIfNotExists() {
-        if (mVelocityTracker == null) {
-            mVelocityTracker = VelocityTracker.obtain();
-        }
-    }
-
-    /**
-     * 回收VelocityTracker
-     */
-    private void recycleVelocityTracker() {
-        if (mVelocityTracker != null) {
-            mVelocityTracker.recycle();
-            mVelocityTracker = null;
-        }
-    }
-
-    /**
-     * 初始化VelocityTracker
-     */
-    private void initOrResetAdjustVelocityTracker() {
-        if (mAdjustVelocityTracker == null) {
-            mAdjustVelocityTracker = VelocityTracker.obtain();
-        } else {
-            mAdjustVelocityTracker.clear();
-        }
-    }
-
-    /**
-     * 初始化VelocityTracker
-     */
-    private void initAdjustVelocityTrackerIfNotExists() {
-        if (mAdjustVelocityTracker == null) {
-            mAdjustVelocityTracker = VelocityTracker.obtain();
-        }
-    }
-
-    /**
-     * 回收VelocityTracker
-     */
-    private void recycleAdjustVelocityTracker() {
-        if (mAdjustVelocityTracker != null) {
-            mAdjustVelocityTracker.recycle();
-            mAdjustVelocityTracker = null;
-        }
-    }
-
-    /**
      * 停止滑动
      */
     public void stopScroll() {
+        // 停止越界回弹动画，避免程序化滚动与回弹动画同时作用于scrollY
+        cancelOverScrollAnimation();
         if (!mScroller.isFinished()) {
             mScroller.abortAnimation();
             stopNestedScroll(ViewCompat.TYPE_NON_TOUCH);
@@ -1924,12 +1170,23 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
         }
     }
 
-    private View getBottomView() {
-        List<View> views = getEffectiveChildren();
-        if (!views.isEmpty()) {
-            return views.get(views.size() - 1);
+    @Override
+    protected void onDetachedFromWindow() {
+        // 清理动画和延迟回调，避免View脱离窗口后仍被Handler/动画持有
+        mOverScrollController.release();
+        if (mCheckLayoutChangeRunnable != null) {
+            removeCallbacks(mCheckLayoutChangeRunnable);
+            mCheckLayoutChangeRunnable = null;
         }
-        return null;
+        if (!mScroller.isFinished()) {
+            mScroller.abortAnimation();
+        }
+        mTouchHandler.recycleVelocityTrackers();
+        super.onDetachedFromWindow();
+    }
+
+    private View getBottomView() {
+        return mRangeCalculator.getBottomView();
     }
 
 
@@ -1938,48 +1195,8 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      *
      * @return
      */
-    private List<View> getNonGoneChildren() {
-        List<View> children = new ArrayList<>();
-        int count = getChildCount();
-        for (int i = 0; i < count; i++) {
-            View child = getChildAt(i);
-            if (child.getVisibility() != GONE) {
-                children.add(child);
-            }
-        }
-        return children;
-    }
-
-    /**
-     * 返回所有高度不为0的view
-     */
-    private List<View> getEffectiveChildren() {
-        List<View> children = new ArrayList<>();
-        int count = getChildCount();
-        for (int i = 0; i < count; i++) {
-            View child = getChildAt(i);
-            if (child.getVisibility() != GONE && child.getHeight() > 0) {
-                children.add(child);
-            }
-        }
-        return children;
-    }
-
-    /**
-     * 返回所有的吸顶子View(非GONE)
-     *
-     * @return
-     */
-    private List<View> getStickyChildren() {
-        List<View> children = new ArrayList<>();
-        int count = getChildCount();
-        for (int i = 0; i < count; i++) {
-            View child = getChildAt(i);
-            if (child.getVisibility() != GONE && isStickyView(child)) {
-                children.add(child);
-            }
-        }
-        return children;
+    List<View> getNonGoneChildren() {
+        return mRangeCalculator.getNonGoneChildren();
     }
 
     /**
@@ -1989,11 +1206,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public boolean isStickyView(View child) {
-        ViewGroup.LayoutParams lp = child.getLayoutParams();
-        if (lp instanceof LayoutParams) {
-            return ((LayoutParams) lp).isSticky;
-        }
-        return false;
+        return mStickyController.isStickyView(child);
     }
 
     /**
@@ -2003,199 +1216,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public boolean isSink(View stickyView) {
-        ViewGroup.LayoutParams lp = stickyView.getLayoutParams();
-        if (lp instanceof LayoutParams) {
-            return ((LayoutParams) lp).isSink;
-        }
-        return false;
-    }
-
-//    /**
-//     * 布局发生变化，可能是某个吸顶布局的isSticky发生改变，需要重新重置一下所有子View的translationY、translationZ
-//     */
-//    private void resetChildren() {
-//        List<View> children = getNonGoneChildren();
-//        for (View child : children) {
-//            if (isStickyView(child)) {
-//                child.setTranslationY(0);
-//            }
-//        }
-//    }
-
-    /**
-     * 重置脱离吸顶的view的TranslationY
-     *
-     * @param child
-     */
-    private void resetTranslationYOffSticky(View child) {
-        child.setTranslationY(0);
-    }
-
-    private void resetTranslationYOffSticky(List<View> newStickyViews, List<View> oldStickyViews) {
-        for (View child : oldStickyViews) {
-            if (!newStickyViews.contains(child)) {
-                resetTranslationYOffSticky(child);
-            }
-        }
-    }
-
-    /**
-     * 重置吸顶
-     */
-    private void resetSticky() {
-        List<View> children = getStickyChildren();
-        if (!children.isEmpty()) {
-            int count = children.size();
-            // 让所有的View恢复原来的状态
-            for (int i = 0; i < count; i++) {
-                View child = children.get(i);
-                child.setTranslationY(0);
-            }
-            if (isPermanent) {//常驻
-                clearCurrentStickyView();
-                permanentStickyChild(children);
-            } else {
-
-                clearCurrentStickyViews();
-
-                // 需要吸顶的View
-                View stickyView = null;
-                // 下一个需要吸顶的View
-                View nextStickyView = null;
-
-                // 找到需要吸顶的View
-                for (int i = count - 1; i >= 0; i--) {
-                    View child = children.get(i);
-                    //新增处理顶部越界下拉时，让吸顶view继续吸在顶部
-                    int scrollY = getScrollY();
-                    boolean find = scrollY < 0 && child.getTop() + scrollY <= getStickyY();
-                    if (find || child.getTop() <= getStickyY()) {
-                        stickyView = child;
-                        if (i != count - 1) {
-                            nextStickyView = children.get(i + 1);
-                        }
-                        break;
-                    }
-                }
-
-                View oldStickyView = mCurrentStickyView;
-                View newStickyView = stickyView;
-
-                if (stickyView != null) {
-                    int offset = 0;
-                    if (nextStickyView != null && !isSink(stickyView)) {
-                        int mOffset = stickyView.getHeight() - (nextStickyView.getTop() - getStickyY());
-                        offset = Math.max(0, mOffset);
-                    }
-                    stickyChild(stickyView, offset);
-                }
-
-                if (oldStickyView != newStickyView) {
-                    mCurrentStickyView = newStickyView;
-                    if (oldStickyView != null) {
-                        resetTranslationYOffSticky(oldStickyView);
-                    }
-                    stickyChange(oldStickyView, newStickyView);
-                }
-            }
-        } else {
-            // 没有吸顶view
-            clearCurrentStickyView();
-            clearCurrentStickyViews();
-        }
-    }
-
-    private void clearCurrentStickyView() {
-        if (mCurrentStickyView != null) {
-            View oldStickyView = mCurrentStickyView;
-            mCurrentStickyView = null;
-            resetTranslationYOffSticky(oldStickyView);
-            stickyChange(oldStickyView, null);
-        }
-    }
-
-    private void clearCurrentStickyViews() {
-        if (!mCurrentStickyViews.isEmpty()) {
-            for (View child : mCurrentStickyViews) {
-                resetTranslationYOffSticky(child);
-            }
-            mCurrentStickyViews.clear();
-            permanentStickyChange(mCurrentStickyViews);
-        }
-    }
-
-    /**
-     * 子View吸顶
-     *
-     * @param child
-     * @param offset
-     */
-    private void stickyChild(View child, int offset) {
-        child.setY(getStickyY() - offset);
-
-        // 把View设置为可点击的，避免吸顶View与其他子View重叠是，触摸事件透过吸顶View传递给下面的View，
-        // 导致ConsecutiveScrollerLayout追踪布局的滑动出现偏差
-        child.setClickable(true);
-    }
-
-    /**
-     * 获取吸顶的位置。
-     *
-     * @return
-     */
-    private int getStickyY() {
-        return getScrollY() + getPaddingTop() + mStickyOffset;
-    }
-
-    /**
-     * 子View吸顶常驻
-     *
-     * @param children
-     */
-    private void permanentStickyChild(List<View> children) {
-        mTempStickyViews.clear();
-        for (int i = 0; i < children.size(); i++) {
-            View child = children.get(i);
-            int permanentHeight = getPermanentHeight(children, i);
-            if (child.getTop() <= getStickyY() + permanentHeight) {
-                child.setY(getStickyY() + permanentHeight);
-                child.setClickable(true);
-                mTempStickyViews.add(child);
-            }
-        }
-
-        resetTranslationYOffSticky(mTempStickyViews, mCurrentStickyViews);
-
-        if (!isListEqual()) {
-            mCurrentStickyViews.clear();
-            mCurrentStickyViews.addAll(mTempStickyViews);
-            mTempStickyViews.clear();
-            permanentStickyChange(mCurrentStickyViews);
-        }
-    }
-
-    private int getPermanentHeight(List<View> children, int currentPosition) {
-        int height = 0;
-        for (int i = 0; i < currentPosition; i++) {
-            View child = children.get(i);
-            if (!isSink(child)) {
-                height += child.getMeasuredHeight();
-            }
-        }
-        return height;
-    }
-
-    private boolean isListEqual() {
-        if (mTempStickyViews.size() == mCurrentStickyViews.size()) {
-            int size = mTempStickyViews.size();
-            for (int i = 0; i < size; i++) {
-                if (mTempStickyViews.get(i) != mCurrentStickyViews.get(i)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return false;
+        return mStickyController.isSink(stickyView);
     }
 
     /**
@@ -2232,16 +1253,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public View findFirstVisibleView() {
-        int offset = getScrollY() + getPaddingTop();
-        List<View> children = getEffectiveChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-            if (child.getTop() <= offset && child.getBottom() > offset) {
-                return child;
-            }
-        }
-        return null;
+        return mRangeCalculator.findFirstVisibleView();
     }
 
     /**
@@ -2250,16 +1262,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public View findLastVisibleView() {
-        int offset = getHeight() - getPaddingBottom() + getScrollY();
-        List<View> children = getEffectiveChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-            if (child.getTop() < offset && child.getBottom() >= offset) {
-                return child;
-            }
-        }
-        return null;
+        return mRangeCalculator.findLastVisibleView();
     }
 
     /**
@@ -2268,26 +1271,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public boolean isScrollTop() {
-        List<View> children = getEffectiveChildren();
-        int size = children.size();
-        if (size > 0) {
-            View child = children.get(0);
-
-            boolean isScrollTop = getScrollY() <= 0 && !ScrollUtils.canScrollVertically(child, -1);
-
-            if (isScrollTop) {
-                for (int i = size - 1; i >= 0; i--) {
-                    View view = children.get(i);
-                    if (ScrollUtils.isConsecutiveScrollerChild(view)
-                            && ScrollUtils.canScrollVertically(view, -1)) {
-                        return false;
-                    }
-                }
-            }
-
-            return isScrollTop;
-        }
-        return true;
+        return mRangeCalculator.isScrollTop();
     }
 
     /**
@@ -2296,24 +1280,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public boolean isScrollBottom() {
-        List<View> children = getEffectiveChildren();
-        int size = children.size();
-        if (size > 0) {
-            View child = children.get(children.size() - 1);
-            boolean isScrollBottom = getScrollY() >= mScrollRange && !ScrollUtils.canScrollVertically(child, 1);
-
-            if (isScrollBottom) {
-                for (int i = size - 1; i >= 0; i--) {
-                    View view = children.get(i);
-                    if (ScrollUtils.isConsecutiveScrollerChild(view)
-                            && ScrollUtils.canScrollVertically(view, 1)) {
-                        return false;
-                    }
-                }
-            }
-            return isScrollBottom;
-        }
-        return true;
+        return mRangeCalculator.isScrollBottom();
     }
 
     @Override
@@ -2367,89 +1334,17 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
 
     @Override
     public int computeVerticalScrollRange() {
-        int range = 0;
-
-        List<View> children = getNonGoneChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-            if (!ScrollUtils.isConsecutiveScrollerChild(child)) {
-                range += child.getHeight();
-            } else {
-                if (ScrollUtils.canScrollVertically(child)) {
-                    View view = ScrollUtils.getScrolledView(child);
-                    range += ScrollUtils.computeVerticalScrollRange(view) + view.getPaddingTop() + view.getPaddingBottom();
-                } else {
-                    range += child.getHeight();
-                }
-            }
-        }
-
-        return range;
+        return mRangeCalculator.computeVerticalScrollRange();
     }
 
     @Override
     public int computeVerticalScrollOffset() {
-        int scrollOffset = getScrollY();
-        List<View> children = getNonGoneChildren();
-        int count = children.size();
-        for (int i = 0; i < count; i++) {
-            View child = children.get(i);
-            if (ScrollUtils.isConsecutiveScrollerChild(child)) {
-                scrollOffset += ScrollUtils.computeVerticalScrollOffset(child);
-            }
-        }
-
-        return scrollOffset;
+        return mRangeCalculator.computeVerticalScrollOffset();
     }
 
     @Override
     public int computeVerticalScrollExtent() {
-        return getHeight() - getPaddingTop() - getPaddingBottom();
-    }
-
-    //根据坐标返回触摸到的View
-    private View getTouchTarget(int touchX, int touchY) {
-        View targetView = null;
-        // 获取可触摸的View
-        List<View> touchableViews = getNonGoneChildren();
-        for (View touchableView : touchableViews) {
-            if (ScrollUtils.isTouchPointInView(touchableView, touchX, touchY)) {
-                targetView = touchableView;
-                break;
-            }
-        }
-        return targetView;
-    }
-
-    /**
-     * 判断是否需要拦截事件
-     *
-     * @param ev
-     * @return
-     */
-    private boolean isIntercept(MotionEvent ev) {
-        final int pointerIndex = ev.findPointerIndex(mActivePointerId);
-        if (pointerIndex < 0 || pointerIndex >= ev.getPointerCount()) {
-            // 无效的触摸，不要往下传递
-            return true;
-        }
-        return isIntercept(ScrollUtils.getRawX(this, ev, pointerIndex),
-                ScrollUtils.getRawY(this, ev, pointerIndex));
-    }
-
-    /**
-     * 判断是否需要拦截事件
-     *
-     * @return
-     */
-    private boolean isIntercept(int touchX, int touchY) {
-        View target = getTouchTarget(touchX, touchY);
-        if (target != null) {
-            return ScrollUtils.isConsecutiveScrollerChild(target);
-        }
-
-        return false;
+        return mRangeCalculator.computeVerticalScrollExtent();
     }
 
     public static class LayoutParams extends MarginLayoutParams {
@@ -2594,6 +1489,8 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
 
             if (scrollOrientation != 0) {
                 mScrollToIndex = scrollToIndex;
+                // 新的滚动目标，重置循环计数，避免上次滚动的计数残留导致提前终止
+                mCycleCount = 0;
                 // 停止fling
                 stopScroll();
                 mScrollToIndexWithOffset = offset;
@@ -2648,6 +1545,8 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
 
             if (scrollOrientation != 0) {
                 mScrollToIndex = scrollToIndex;
+                // 新的滚动目标，重置循环计数，避免上次滚动的计数残留导致提前终止
+                mCycleCount = 0;
                 // 停止fling
                 stopScroll();
                 mScrollToIndexWithOffset = offset;
@@ -2668,15 +1567,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param index
      */
     private int getViewsScrollOffset(int index) {
-        int offset = 0;
-        int count = getChildCount();
-        for (int i = index; i < count; i++) {
-            View child = getChildAt(i);
-            if (child.getVisibility() != GONE && ScrollUtils.isConsecutiveScrollerChild(child)) {
-                offset += ScrollUtils.computeVerticalScrollOffset(child);
-            }
-        }
-        return offset;
+        return mRangeCalculator.getViewsScrollOffset(index);
     }
 
     public boolean isAutoAdjustHeightAtBottomView() {
@@ -2712,7 +1603,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
             if (mAutoAdjustHeightAtBottomView) {
                 requestLayout();
             } else {
-                resetSticky();
+                mStickyController.resetSticky();
             }
         }
     }
@@ -2744,14 +1635,11 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param offset
      */
     public void setStickyOffset(int offset) {
-        if (mStickyOffset != offset) {
-            mStickyOffset = offset;
-            resetSticky();
-        }
+        mStickyController.setStickyOffset(offset);
     }
 
     public int getStickyOffset() {
-        return mStickyOffset;
+        return mStickyController.getStickyOffset();
     }
 
     /**
@@ -2760,7 +1648,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public View getCurrentStickyView() {
-        return mCurrentStickyView;
+        return mStickyController.getCurrentStickyView();
     }
 
     /**
@@ -2769,7 +1657,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public List<View> getCurrentStickyViews() {
-        return mCurrentStickyViews;
+        return mStickyController.getCurrentStickyViews();
     }
 
     /**
@@ -2779,12 +1667,11 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @return
      */
     public boolean theChildIsStick(View child) {
-        return (!isPermanent && mCurrentStickyView == child)
-                || (isPermanent && mCurrentStickyViews.contains(child));
+        return mStickyController.theChildIsStick(child);
     }
 
     public OnStickyChangeListener getOnStickyChangeListener() {
-        return mOnStickyChangeListener;
+        return mStickyController.getOnStickyChangeListener();
     }
 
     /**
@@ -2793,11 +1680,11 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param l
      */
     public void setOnStickyChangeListener(OnStickyChangeListener l) {
-        this.mOnStickyChangeListener = l;
+        mStickyController.setOnStickyChangeListener(l);
     }
 
     public OnPermanentStickyChangeListener getOnPermanentStickyChangeListener() {
-        return mOnPermanentStickyChangeListener;
+        return mStickyController.getOnPermanentStickyChangeListener();
     }
 
     /**
@@ -2806,7 +1693,7 @@ public class ConsecutiveScrollerLayout extends ViewGroup implements ScrollingVie
      * @param l
      */
     public void setOnPermanentStickyChangeListener(OnPermanentStickyChangeListener l) {
-        this.mOnPermanentStickyChangeListener = l;
+        mStickyController.setOnPermanentStickyChangeListener(l);
     }
 
     /**

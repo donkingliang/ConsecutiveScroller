@@ -2,8 +2,10 @@
 
 buildscript {
     repositories {
+        maven { setUrl("https://maven.aliyun.com/repository/jcenter") }
         google()
-        jcenter()
+        mavenCentral()
+        maven { setUrl("https://jitpack.io") }
         
     }
     dependencies {
@@ -16,9 +18,10 @@ buildscript {
 
 allprojects {
     repositories {
+        maven { setUrl("https://maven.aliyun.com/repository/jcenter") }
         google()
-        jcenter()
-        
+        mavenCentral()
+        maven { setUrl("https://jitpack.io") }
     }
 }
 

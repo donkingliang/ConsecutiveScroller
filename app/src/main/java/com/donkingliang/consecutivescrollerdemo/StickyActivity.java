@@ -8,6 +8,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
@@ -17,6 +18,7 @@ import com.donkingliang.consecutivescrollerdemo.adapter.RecyclerViewAdapter;
 public class StickyActivity extends AppCompatActivity {
 
     private ConsecutiveScrollerLayout scrollerLayout;
+    private WebView webView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -26,6 +28,7 @@ public class StickyActivity extends AppCompatActivity {
         scrollerLayout = findViewById(R.id.scrollerLayout);
 
         WebView webView = findViewById(R.id.webView);
+        this.webView = webView;
         webView.loadUrl("https://github.com/donkingliang");
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -60,5 +63,18 @@ public class StickyActivity extends AppCompatActivity {
 
         // 设置吸顶到顶部的距离
 //        scrollerLayout.setStickyOffset(50);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (webView != null) {
+            // 先从父容器移除，再destroy，避免WebView持有Activity上下文导致泄漏
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }
